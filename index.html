@@ -58,7 +58,7 @@ const COLORS = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b",
                 "#e377c2","#7f7f7f","#bcbd22","#17becf","#393b79","#8c6d31",
                 "#843c39","#7b4173","#3182bd"];
 
-const VERSION = "v9 noms de communes";
+const VERSION = "v11 titre de légende";
 // Ordre fixe des 15 circonscriptions : une couleur stable par code UAI
 const CIRCO_ORDER = ["0290133M","0290135P","0290136R","0290138T","0290139U","0290140V","0290141W",
                      "0290142X","0290144Z","0290145A","0291705W","0291707Y","0292052Y","0292053Z","0292108J"];
@@ -401,12 +401,11 @@ function drawLegend(hasDisp) {
   const el = legend._div; if (!el) return;
   if (!hasDisp) { el.style.display = "none"; return; }
   el.style.display = "block";
-  let html = '<div class="title">Dispositifs</div>';
+  let html = '<div class="title">Écoles Parcours renforcé Langues</div>';
   ITEMS.concat([NONE]).forEach(f => {
     if (!counts[f.key]) return;
     html += `<div class="row ${active.has(f.key) ? "" : "off"}" data-k="${f.key}"><span class="lsym">${symHtml(f, 14)}</span>${f.label} (${counts[f.key]})</div>`;
   });
-  html += '<div style="margin-top:4px;color:#555;font-size:11px;max-width:210px">Carrés emboîtés = assistants ; rond = bilangue ; EM = Émile au centre ; drapeau = ouverture internationale</div>';
   el.innerHTML = html;
   el.querySelectorAll(".row").forEach(row => row.onclick = () => {
     const k = row.dataset.k;
