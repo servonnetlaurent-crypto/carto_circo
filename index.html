@@ -58,7 +58,7 @@ const COLORS = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b",
                 "#e377c2","#7f7f7f","#bcbd22","#17becf","#393b79","#8c6d31",
                 "#843c39","#7b4173","#3182bd"];
 
-const VERSION = "v8 noms de communes + couleurs";
+const VERSION = "v9 noms de communes";
 // Ordre fixe des 15 circonscriptions : une couleur stable par code UAI
 const CIRCO_ORDER = ["0290133M","0290135P","0290136R","0290138T","0290139U","0290140V","0290141W",
                      "0290142X","0290144Z","0290145A","0291705W","0291707Y","0292052Y","0292053Z","0292108J"];
@@ -150,7 +150,7 @@ function updateCommuneNames() {
   const on = map.hasLayer(communesLayer);
   const pxPerDeg = 256 * Math.pow(2, map.getZoom()) / 360;
   communeNames.forEach(c => {
-    const want = on && (c.span * pxPerDeg >= c.len * 5 + 6);
+    const want = on && (map.getZoom() >= 11 || c.span * pxPerDeg >= c.len * 3.6);
     if (want && !c.shown) { communeNamesLayer.addLayer(c.m); c.shown = true; }
     else if (!want && c.shown) { communeNamesLayer.removeLayer(c.m); c.shown = false; }
   });
@@ -176,8 +176,10 @@ async function loadCommunes() {
       communeNames.push({ m, span: lp.span, len: String(name).length, shown: false });
     });
     updateCommuneNames();
+    map.attributionControl.setPrefix(VERSION + " · communes : " + communeNames.length);
   } catch (e) {
     console.warn("Limites communales non chargées", e);
+    map.attributionControl.setPrefix(VERSION + " · communes : erreur de chargement");
   }
 }
 loadCommunes();
