@@ -11,11 +11,30 @@
          background: #fff3cd; border: 1px solid #e0c36a; border-radius: 4px;
          padding: 6px 10px; font: 13px sans-serif; display: none; }
   .zone-label { font: 600 12px sans-serif; }
+  #msg2 { top: 52px; }
+  .legend { background: #fff; padding: 6px 9px; border-radius: 4px; font: 12px sans-serif;
+            box-shadow: 0 1px 4px rgba(0,0,0,.35); line-height: 1.5; }
+  .legend .row { cursor: pointer; white-space: nowrap; user-select: none; }
+  .legend .row.off { opacity: .35; text-decoration: line-through; }
+  .legend .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%;
+                 margin-right: 6px; vertical-align: -1px; border: 1px solid #fff;
+                 box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+  .legend .title { font-weight: 600; margin-bottom: 2px; }
+  .sym { background: none; border: none; }
+  .nest { position: relative; display: inline-flex; align-items: center; gap: 2px;
+          transform: translate(-50%, -50%); width: max-content;
+          filter: drop-shadow(0 0 1.5px #fff) drop-shadow(0 1px 1px rgba(0,0,0,.4)); }
+  .nest .flagtop { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: -2px; }
+  .nest.sel .main { outline: 3px solid #000; outline-offset: 2px; border-radius: 2px; }
+  .nest.sel { z-index: 9999; }
+  .legend .lsym { display: inline-block; width: 16px; vertical-align: middle; margin-right: 5px; }
+  .legend .lsym svg { display: inline-block; vertical-align: middle; }
 </style>
 </head>
 <body>
 <div id="map"></div>
 <div id="msg"></div>
+<div id="msg2" style="position:absolute;z-index:1000;left:50px;right:10px;background:#fff3cd;border:1px solid #e0c36a;border-radius:4px;padding:6px 10px;font:13px sans-serif;display:none"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
@@ -50,8 +69,8 @@ let selectedId = null;
 let firstFit = true;
 let zonesBounds = null;
 
-function showMsg(text) {
-  const el = document.getElementById("msg");
+function showMsg(text, id) {
+  const el = document.getElementById(id || "msg");
   el.textContent = text; el.style.display = text ? "block" : "none";
 }
 
@@ -131,28 +150,194 @@ async function loadZones() {
   }
 }
 
-// ---------- Établissements (points) ----------
-function styleMarker(m, selected) {
-  m.setStyle(selected
-    ? { radius: 10, color: "#000", weight: 3, fillColor: "#ffd400", fillOpacity: 1 }
-    : { radius: 6,  color: "#fff", weight: 1, fillColor: "#e63946", fillOpacity: 0.9 });
+// ---------- Dispositifs : symboles ----------
+// Pour changer une forme ou une couleur, modifiez simplement cette liste.
+// Élysée Prim est traité comme "Bilangue allemand" (rond jaune).
+// shape : circle (rond), square (carré), diamond (losange), triangle, flag (drapeau), text (texte)
+const RED = "#e41a1c", YELLOW = "#ffd400", BLUE = "#1f77b4";
+const ITEMS = [
+  { key: "emile",  label: "Émile",                           shape: "text",    text: "EM", color: "#1b7a1b" },
+  { key: "bil_es", label: "Bilangue espagnol",               shape: "circle",  color: RED },
+  { key: "bil_de", label: "Bilangue allemand (dont Élysée Prim)", shape: "circle", color: YELLOW },
+  { key: "as_es",  label: "Assistant d'espagnol",            shape: "square",  color: RED },
+  { key: "as_en",  label: "Assistant d'anglais",             shape: "square",  color: BLUE },
+  { key: "as_de",  label: "Assistant d'allemand",            shape: "square",  color: YELLOW },
+  { key: "intl",   label: "Ouverture internationale",        shape: "flag",    color: "#00897b" },
+  { key: "autre",  label: "Autre dispositif",                shape: "triangle", color: "#777777" }
+];
+const NONE = { key: "none", label: "Sans dispositif", shape: "circle", color: "#b0b0b0" };
+const ALL_KEYS = ITEMS.map(f => f.key).concat([NONE.key]);
+const active = new Set(ALL_KEYS);          // symboles affichés (légende cliquable)
+
+function norm(t) {
+  return String(t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+// Reconnaissance d'un dispositif à partir de son libellé
+function keyOf(label) {
+  const n = norm(label);
+  if (n.includes("bilangue") || n.includes("bilingue")) {
+    if (n.includes("espagnol")) return "bil_es";
+    if (n.includes("allemand")) return "bil_de";
+    return "autre";
+  }
+  if (n.includes("emile")) return "emile";
+  if (n.includes("assistant")) {
+    if (n.includes("espagnol")) return "as_es";
+    if (n.includes("anglais"))  return "as_en";
+    if (n.includes("allemand")) return "as_de";
+    return "autre";
+  }
+  if (n.includes("elysee")) return "bil_de";   // Élysée Prim = école bilangue allemand
+  if (n.includes("mobilit") || n.includes("international")) return "intl";
+  return "autre";
+}
+function familiesOf(value) {
+  if (value == null || value === "") return [];
+  const found = new Set(String(value).split(",").map(x => x.trim()).filter(Boolean).map(keyOf));
+  return ITEMS.filter(f => found.has(f.key));
 }
 
-function drawPoints(records) {
-  pointsLayer.clearLayers();
-  markers.clear();
-  const bounds = [];
+// Drapeau blanc portant des petits drapeaux de couleurs (ouverture internationale)
+const FLAG_G = `<line x1="2.5" y1="0.8" x2="2.5" y2="13.5" stroke="#444" stroke-width="1.4"/>` +
+  `<rect x="3.2" y="1.2" width="10" height="7.6" fill="#fff" stroke="#555" stroke-width="0.8"/>` +
+  `<rect x="4.2" y="2.2" width="2.4" height="1.8" fill="#d62728"/><rect x="7" y="2.2" width="2.4" height="1.8" fill="#1f77b4"/><rect x="9.8" y="2.2" width="2.4" height="1.8" fill="#2ca02c"/>` +
+  `<rect x="4.2" y="4.6" width="2.4" height="1.8" fill="#ffd400"/><rect x="7" y="4.6" width="2.4" height="1.8" fill="#9467bd"/><rect x="9.8" y="4.6" width="2.4" height="1.8" fill="#ff7f0e"/>`;
+
+function symHtml(it, size) {
+  const sz = size || 14, st = 'stroke="#333" stroke-width="1"';
+  if (it.shape === "text")
+    return `<span style="font:700 ${sz - 5}px/${sz}px sans-serif;color:${it.color}">${it.text}</span>`;
+  let g;
+  switch (it.shape) {
+    case "square":   g = `<rect x="1.5" y="1.5" width="11" height="11" fill="${it.color}" ${st}/>`; break;
+    case "diamond":  g = `<polygon points="7,0.8 13.2,7 7,13.2 0.8,7" fill="${it.color}" ${st}/>`; break;
+    case "triangle": g = `<polygon points="7,1.2 13,12.8 1,12.8" fill="${it.color}" ${st}/>`; break;
+    case "flag":     g = FLAG_G; break;
+    default:         g = `<circle cx="7" cy="7" r="5.8" fill="${it.color}" ${st}/>`;
+  }
+  return `<svg width="${sz}" height="${sz}" viewBox="0 0 14 14" style="display:block">${g}</svg>`;
+}
+
+// Marqueur "emboîté" :
+//  - carrés imbriqués = assistants (espagnol, puis anglais, puis allemand, de l'extérieur vers l'intérieur)
+//  - rond = bilangue (rouge espagnol, jaune allemand), au centre
+//  - "EM" = Émile, au centre
+//  - drapeau au-dessus = ouverture internationale
+const BY_KEY = Object.fromEntries(ITEMS.map(i => [i.key, i]));
+function nestedSvg(keys) {
+  const has = k => keys.has(k);
+  const squares = ["as_es", "as_en", "as_de"].filter(has).map(k => BY_KEY[k]);
+  const circles = ["bil_es", "bil_de"].filter(has).map(k => BY_KEY[k]);
+  const em = has("emile");
+  if (!squares.length && !circles.length && !em) return "";
+  const T = 4;                                   // épaisseur d'un cadre
+  let core = (circles.length || em) ? 11 : 4;    // demi-taille de la zone centrale
+  if (circles.length === 2) core = 14;
+  const half = core + 1 + squares.length * T, size = half * 2, c = half;
+  let g = "", bg = "#fff";
+  squares.forEach((q, i) => {
+    const o = 0.5 + i * T, w = size - 1 - 2 * i * T;
+    g += `<rect x="${o}" y="${o}" width="${w}" height="${w}" fill="${q.color}" stroke="#222" stroke-width="1"/>`;
+    bg = q.color;
+  });
+  circles.forEach((q, i) => {
+    const r = core - i * 4;
+    g += `<circle cx="${c}" cy="${c}" r="${r}" fill="${q.color}" stroke="#1a2a6c" stroke-width="1.4"/>`;
+    bg = q.color;
+  });
+  if (!circles.length && em && !squares.length)
+    g += `<circle cx="${c}" cy="${c}" r="${core}" fill="#fff" stroke="#1a2a6c" stroke-width="1.4"/>`;
+  if (em) {
+    const fill = (bg === BLUE) ? "#fff" : "#000";
+    g += `<text x="${c}" y="${c + 3.8}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="11" fill="${fill}">EM</text>`;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="display:block">${g}</svg>`;
+}
+function pieIcon(items, selected) {
+  const keys = new Set(items.map(i => i.key));
+  const main = nestedSvg(keys);
+  const flag = keys.has("intl") ? `<svg width="22" height="22" viewBox="0 0 14 14" style="display:block">${FLAG_G}</svg>` : "";
+  const autre = keys.has("autre") ? symHtml(BY_KEY.autre, 14) : "";
+  let html;
+  if (main) html = `<div class="main">${main}</div>` + (autre ? `<div>${autre}</div>` : "") + (flag ? `<div class="flagtop">${flag}</div>` : "");
+  else html = `<div class="main">${flag || autre}</div>` + (flag && autre ? `<div>${autre}</div>` : "");
+  return L.divIcon({ className: "sym", iconSize: [0, 0], iconAnchor: [0, 0], popupAnchor: [0, -14],
+                     html: `<div class="nest${selected ? " sel" : ""}">${html}</div>` });
+}
+
+function plainStyle(m, selected) {
+  m.setStyle(selected
+    ? { radius: 10, color: "#000", weight: 3, fillColor: "#ffd400", fillOpacity: 1 }
+    : { radius: 5,  color: "#fff", weight: 1, fillColor: NONE.color, fillOpacity: 0.9 });
+}
+
+// ---------- Légende ----------
+let lastRecords = null, lastMappings = null, counts = {};
+const legend = L.control({ position: "bottomleft" });
+legend.onAdd = function () { this._div = L.DomUtil.create("div", "legend"); L.DomEvent.disableClickPropagation(this._div); return this._div; };
+function drawLegend(hasDisp) {
+  const el = legend._div; if (!el) return;
+  if (!hasDisp) { el.style.display = "none"; return; }
+  el.style.display = "block";
+  let html = '<div class="title">Dispositifs</div>';
+  ITEMS.concat([NONE]).forEach(f => {
+    if (!counts[f.key]) return;
+    html += `<div class="row ${active.has(f.key) ? "" : "off"}" data-k="${f.key}"><span class="lsym">${symHtml(f, 14)}</span>${f.label} (${counts[f.key]})</div>`;
+  });
+  html += '<div style="margin-top:4px;color:#555;font-size:11px;max-width:210px">Carrés emboîtés = assistants ; rond = bilangue ; EM = Émile au centre ; drapeau = ouverture internationale</div>';
+  el.innerHTML = html;
+  el.querySelectorAll(".row").forEach(row => row.onclick = () => {
+    const k = row.dataset.k;
+    if (active.has(k)) active.delete(k); else active.add(k);
+    if (lastRecords) drawPoints(lastRecords, lastMappings);
+  });
+}
+legend.addTo(map);
+
+// ---------- Établissements (points) ----------
+function drawPoints(records, mappings) {
+  lastRecords = records; lastMappings = mappings;
+  const hasDisp = !!(mappings && mappings.Dispositifs);
+  pointsLayer.clearLayers(); markers.clear(); counts = {};
+  const bounds = []; let arrayWarn = false;
   for (const r of records) {
     const lat = Number(r.Latitude), lng = Number(r.Longitude);
     if (!isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0)) continue;
-    const m = L.circleMarker([lat, lng], { pane: "points" });
-    styleMarker(m, r.id === selectedId);
+    let fams = [];
+    if (hasDisp) {
+      if (Array.isArray(r.Dispositifs)) arrayWarn = true;
+      else fams = familiesOf(r.Dispositifs);
+    }
+    const keys = fams.length ? fams.map(f => f.key) : [NONE.key];
+    keys.forEach(k => counts[k] = (counts[k] || 0) + 1);
+    bounds.push([lat, lng]);
+    if (hasDisp && !keys.some(k => active.has(k))) continue;   // masqué via la légende
+
+    const sel = r.id === selectedId;
+    let m, setSel;
+    if (fams.length) {
+      m = L.marker([lat, lng], { pane: "points", icon: pieIcon(fams, sel), keyboard: false });
+      setSel = (on) => m.setIcon(pieIcon(fams, on));
+    } else {
+      m = L.circleMarker([lat, lng], { pane: "points" });
+      if (hasDisp) plainStyle(m, sel);
+      else m.setStyle(sel
+        ? { radius: 10, color: "#000", weight: 3, fillColor: "#ffd400", fillOpacity: 1 }
+        : { radius: 6, color: "#fff", weight: 1, fillColor: "#e63946", fillOpacity: 0.9 });
+      setSel = (on) => (hasDisp ? plainStyle(m, on) : m.setStyle(on
+        ? { radius: 10, color: "#000", weight: 3, fillColor: "#ffd400", fillOpacity: 1 }
+        : { radius: 6, color: "#fff", weight: 1, fillColor: "#e63946", fillOpacity: 0.9 }));
+    }
+    m.setSel = setSel;
     m.bindPopup(String(r.Name == null ? "" : r.Name), { maxWidth: 380 });
     m.on("click", () => grist.setCursorPos({ rowId: r.id }));
     m.addTo(pointsLayer);
     markers.set(r.id, m);
-    bounds.push([lat, lng]);
   }
+  showMsg(arrayWarn
+    ? "La colonne « Dispositifs » doit être une colonne de TEXTE (par ex. formule : \", \".join($Dispositif_s_.Dispositif))."
+    : "", "msg2");
+  drawLegend(hasDisp);
   if (firstFit) {
     if (zonesBounds && zonesBounds.isValid()) { map.fitBounds(zonesBounds, { padding: [10, 10] }); firstFit = false; }
     else if (bounds.length) { map.fitBounds(bounds, { padding: [20, 20] }); firstFit = false; }
@@ -164,7 +349,9 @@ grist.ready({
   columns: [
     { name: "Name",      title: "Nom / étiquette (HTML accepté)", type: "Text" },
     { name: "Longitude", title: "Longitude", type: "Numeric" },
-    { name: "Latitude",  title: "Latitude",  type: "Numeric" }
+    { name: "Latitude",  title: "Latitude",  type: "Numeric" },
+    { name: "Dispositifs", title: "Dispositifs (texte, séparés par des virgules) — facultatif",
+      type: "Text", optional: true }
   ]
 });
 
@@ -172,18 +359,18 @@ grist.onRecords(async (records, mappings) => {
   const mapped = grist.mapColumnNames(records, mappings);
   if (!mapped) return;     // colonnes pas encore associées
   if (zonesLayer.getLayers().length === 0 && firstFit) await loadZones();
-  drawPoints(mapped);
+  drawPoints(mapped, mappings);
 });
 
 grist.onRecord((record, mappings) => {
   const mapped = grist.mapColumnNames(record, mappings);
   const previous = selectedId && markers.get(selectedId);
-  if (previous) styleMarker(previous, false);
+  if (previous && previous.setSel) previous.setSel(false);
   selectedId = mapped ? mapped.id : null;
   const m = selectedId && markers.get(selectedId);
   if (m) {
-    styleMarker(m, true);
-    m.bringToFront();
+    if (m.setSel) m.setSel(true);
+    if (m.bringToFront) m.bringToFront();
     map.panTo(m.getLatLng());
     m.openPopup();
   }
