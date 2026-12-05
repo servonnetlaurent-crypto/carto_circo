@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carte avec zones de circonscriptions</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body, #map { height: 100%; margin: 0; }
+  #msg { position: absolute; z-index: 1000; left: 50px; top: 10px; right: 10px;
+         background: #fff3cd; border: 1px solid #e0c36a; border-radius: 4px;
+         padding: 6px 10px; font: 13px sans-serif; display: none; }
+  .zone-label { font: 600 12px sans-serif; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="msg"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script>
+// ===================== RÉGLAGES =====================
+// Table et colonnes qui contiennent les zones (contours des circonscriptions)
+const ZONES_TABLE = "Choix_Circonscription";
+const ZONES_NAME_COL = "Circonscription";
+const ZONES_GEOM_COL = "Geometrie";
+// ====================================================
+
+const COLORS = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b",
+                "#e377c2","#7f7f7f","#bcbd22","#17becf","#393b79","#8c6d31",
+                "#843c39","#7b4173","#3182bd"];
+
+const map = L.map("map", { preferCanvas: true }).setView([48.25, -4.1], 8);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: "© OpenStreetMap"
+}).addTo(map);
+
+map.createPane("zones");   map.getPane("zones").style.zIndex = 350;
+map.createPane("points");  map.getPane("points").style.zIndex = 450;
+
+const zonesLayer  = L.layerGroup().addTo(map);
+const pointsLayer = L.layerGroup().addTo(map);
+L.control.layers(null, { "Circonscriptions": zonesLayer, "Établissements": pointsLayer },
+                 { collapsed: true }).addTo(map);
+
+const markers = new Map();   // rowId -> marker
+let selectedId = null;
+let firstFit = true;
+let zonesBounds = null;
+
+function showMsg(text) {
+  const el = document.getElementById("msg");
+  el.textContent = text; el.style.display = text ? "block" : "none";
+}
+
+// ---------- Lecture des géométries (GeoJSON, ou WKT POLYGON / MULTIPOLYGON) ----------
+function parseWktRing(s) {
+  return s.split(",").map(p => {
+    const [x, y] = p.trim().split(/\s+/).map(Number);
+    return [x, y];
+  });
+}
+function parseWkt(text) {
+  const t = text.trim();
+  const up = t.toUpperCase();
+  const inner = t.slice(t.indexOf("(")).trim();
+  const polyFrom = (str) => {   // "(r1),(r2)" avec parenthèses extérieures déjà retirées
+    return str.split(/\)\s*,\s*\(/).map(r => parseWktRing(r.replace(/[()]/g, "")));
+  };
+  if (up.startsWith("MULTIPOLYGON")) {
+    const body = inner.replace(/^\(\(\(/, "").replace(/\)\)\)$/, "");
+    return { type: "MultiPolygon",
+             coordinates: body.split(/\)\)\s*,\s*\(\(/).map(polyFrom) };
+  }
+  if (up.startsWith("POLYGON")) {
+    const body = inner.replace(/^\(\(/, "").replace(/\)\)$/, "");
+    return { type: "Polygon", coordinates: polyFrom(body) };
+  }
+  return null;
+}
+function parseGeometry(value) {
+  if (!value) return null;
+  if (typeof value === "object") return value;
+  const text = String(value).trim();
+  if (!text) return null;
+  try {
+    let g = JSON.parse(text);
+    if (g.type === "Feature") g = g.geometry;
+    return g;
+  } catch (e) {
+    try { return parseWkt(text); } catch (e2) { return null; }
+  }
+}
+
+// ---------- Zones (contours des circonscriptions) ----------
+async function loadZones() {
+  zonesLayer.clearLayers();
+  zonesBounds = null;
+  try {
+    const t = await grist.docApi.fetchTable(ZONES_TABLE);
+    const names = t[ZONES_NAME_COL] || [];
+    const geoms = t[ZONES_GEOM_COL] || [];
+    if (!(ZONES_GEOM_COL in t)) {
+      showMsg("Colonne « " + ZONES_GEOM_COL + " » introuvable dans la table « " + ZONES_TABLE + " ».");
+      return;
+    }
+    let shown = 0;
+    geoms.forEach((raw, i) => {
+      const geom = parseGeometry(raw);
+      if (!geom) return;
+      const color = COLORS[i % COLORS.length];
+      try {
+        const layer = L.geoJSON({ type: "Feature", properties: {}, geometry: geom }, {
+          pane: "zones",
+          style: { color: color, weight: 2, fillColor: color, fillOpacity: 0.12 }
+        });
+        layer.bindTooltip(String(names[i] || ""), { sticky: true, className: "zone-label" });
+        layer.addTo(zonesLayer);
+        const b = layer.getBounds();
+        zonesBounds = zonesBounds ? zonesBounds.extend(b) : b;
+        shown++;
+      } catch (e) { console.warn("Géométrie ignorée (ligne " + (i + 1) + ")", e); }
+    });
+    if (shown === 0) showMsg("Aucune zone affichée : la colonne « " + ZONES_GEOM_COL + " » est vide ou illisible.");
+    else showMsg("");
+  } catch (e) {
+    console.warn("Zones indisponibles", e);
+    showMsg("Zones non chargées : donnez au widget l'accès complet au document, et vérifiez le nom de la table « " + ZONES_TABLE + " ». Les établissements s'affichent normalement.");
+  }
+}
+
+// ---------- Établissements (points) ----------
+function styleMarker(m, selected) {
+  m.setStyle(selected
+    ? { radius: 10, color: "#000", weight: 3, fillColor: "#ffd400", fillOpacity: 1 }
+    : { radius: 6,  color: "#fff", weight: 1, fillColor: "#e63946", fillOpacity: 0.9 });
+}
+
+function drawPoints(records) {
+  pointsLayer.clearLayers();
+  markers.clear();
+  const bounds = [];
+  for (const r of records) {
+    const lat = Number(r.Latitude), lng = Number(r.Longitude);
+    if (!isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0)) continue;
+    const m = L.circleMarker([lat, lng], { pane: "points" });
+    styleMarker(m, r.id === selectedId);
+    m.bindPopup(String(r.Name == null ? "" : r.Name), { maxWidth: 380 });
+    m.on("click", () => grist.setCursorPos({ rowId: r.id }));
+    m.addTo(pointsLayer);
+    markers.set(r.id, m);
+    bounds.push([lat, lng]);
+  }
+  if (firstFit) {
+    if (zonesBounds && zonesBounds.isValid()) { map.fitBounds(zonesBounds, { padding: [10, 10] }); firstFit = false; }
+    else if (bounds.length) { map.fitBounds(bounds, { padding: [20, 20] }); firstFit = false; }
+  }
+}
+
+grist.ready({
+  requiredAccess: "full",
+  columns: [
+    { name: "Name",      title: "Nom / étiquette (HTML accepté)", type: "Text" },
+    { name: "Longitude", title: "Longitude", type: "Numeric" },
+    { name: "Latitude",  title: "Latitude",  type: "Numeric" }
+  ]
+});
+
+grist.onRecords(async (records, mappings) => {
+  const mapped = grist.mapColumnNames(records, mappings);
+  if (!mapped) return;     // colonnes pas encore associées
+  if (zonesLayer.getLayers().length === 0 && firstFit) await loadZones();
+  drawPoints(mapped);
+});
+
+grist.onRecord((record, mappings) => {
+  const mapped = grist.mapColumnNames(record, mappings);
+  const previous = selectedId && markers.get(selectedId);
+  if (previous) styleMarker(previous, false);
+  selectedId = mapped ? mapped.id : null;
+  const m = selectedId && markers.get(selectedId);
+  if (m) {
+    styleMarker(m, true);
+    m.bringToFront();
+    map.panTo(m.getLatLng());
+    m.openPopup();
+  }
+});
+</script>
+</body>
+</html>
