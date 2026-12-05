@@ -34,7 +34,7 @@
   .nest .flagtop { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: -2px; }
   .nest.sel .main { outline: 3px solid #000; outline-offset: 2px; border-radius: 2px; }
   .nest.sel { z-index: 9999; }
-  .legend .lsym { display: inline-block; width: 16px; vertical-align: middle; margin-right: 5px; }
+  .legend .lsym { display: inline-block; width: 24px; vertical-align: middle; margin-right: 5px; }
   .legend .lsym svg { display: inline-block; vertical-align: middle; }
 </style>
 </head>
@@ -58,7 +58,7 @@ const COLORS = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b",
                 "#e377c2","#7f7f7f","#bcbd22","#17becf","#393b79","#8c6d31",
                 "#843c39","#7b4173","#3182bd"];
 
-const VERSION = "v11 titre de légende";
+const VERSION = "v12 Émile à confirmer (?)";
 // Ordre fixe des 15 circonscriptions : une couleur stable par code UAI
 const CIRCO_ORDER = ["0290133M","0290135P","0290136R","0290138T","0290139U","0290140V","0290141W",
                      "0290142X","0290144Z","0290145A","0291705W","0291707Y","0292052Y","0292053Z","0292108J"];
@@ -279,6 +279,7 @@ async function loadZones() {
 const RED = "#e41a1c", YELLOW = "#ffd400", BLUE = "#1f77b4";
 const ITEMS = [
   { key: "emile",  label: "Émile",                           shape: "text",    text: "EM", color: "#1b7a1b" },
+  { key: "emile_q", label: "Émile (à confirmer)",         shape: "text",    text: "EM?", color: "#1b7a1b" },
   { key: "bil_es", label: "Bilangue espagnol",               shape: "circle",  color: RED },
   { key: "bil_de", label: "Bilangue allemand (dont Élysée Prim)", shape: "circle", color: YELLOW },
   { key: "as_es",  label: "Assistant d'espagnol",            shape: "square",  color: RED },
@@ -302,7 +303,7 @@ function keyOf(label) {
     if (n.includes("allemand")) return "bil_de";
     return "autre";
   }
-  if (n.includes("emile")) return "emile";
+  if (n.includes("emile")) return n.includes("?") ? "emile_q" : "emile";   // "?" dans le libellé = à confirmer
   if (n.includes("assistant")) {
     if (n.includes("espagnol")) return "as_es";
     if (n.includes("anglais"))  return "as_en";
@@ -350,10 +351,10 @@ function nestedSvg(keys) {
   const has = k => keys.has(k);
   const squares = ["as_es", "as_en", "as_de"].filter(has).map(k => BY_KEY[k]);
   const circles = ["bil_es", "bil_de"].filter(has).map(k => BY_KEY[k]);
-  const em = has("emile");
+  const emQ = has("emile_q"), em = has("emile") || emQ;
   if (!squares.length && !circles.length && !em) return "";
   const T = 4;                                   // épaisseur d'un cadre
-  let core = (circles.length || em) ? 11 : 4;    // demi-taille de la zone centrale
+  let core = (circles.length || em) ? (emQ ? 12.5 : 11) : 4;    // demi-taille de la zone centrale
   if (circles.length === 2) core = 14;
   const half = core + 1 + squares.length * T, size = half * 2, c = half;
   let g = "", bg = "#fff";
@@ -371,7 +372,7 @@ function nestedSvg(keys) {
     g += `<circle cx="${c}" cy="${c}" r="${core}" fill="#fff" stroke="#1a2a6c" stroke-width="1.4"/>`;
   if (em) {
     const fill = (bg === BLUE) ? "#fff" : "#000";
-    g += `<text x="${c}" y="${c + 3.8}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="11" fill="${fill}">EM</text>`;
+    g += `<text x="${c}" y="${c + 3.8}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="${emQ ? 10 : 11}" fill="${fill}">${emQ ? "EM?" : "EM"}</text>`;
   }
   return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="display:block">${g}</svg>`;
 }
