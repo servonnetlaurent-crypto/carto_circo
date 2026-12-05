@@ -21,6 +21,10 @@
                  box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
   .legend .title { font-weight: 600; margin-bottom: 2px; }
   .sym { background: none; border: none; }
+  .zname { background: none; border: none; }
+  .zname div { transform: translate(-50%, -50%); width: max-content; max-width: 130px; text-align: center;
+               font: 700 12px/1.1 sans-serif; color: #1a1a1a; letter-spacing: .2px;
+               text-shadow: -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff, 1px 1px 0 #fff, 0 0 4px #fff; }
   .nest { position: relative; display: inline-flex; align-items: center; gap: 2px;
           transform: translate(-50%, -50%); width: max-content;
           filter: drop-shadow(0 0 1.5px #fff) drop-shadow(0 1px 1px rgba(0,0,0,.4)); }
@@ -44,13 +48,22 @@
 const ZONES_TABLE = "Choix_Circonscription";
 const ZONES_NAME_COL = "Circonscription";
 const ZONES_GEOM_COL = "Geometrie";
+const ZONES_CODE_COL = "UAI";
 // ====================================================
 
 const COLORS = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b",
                 "#e377c2","#7f7f7f","#bcbd22","#17becf","#393b79","#8c6d31",
                 "#843c39","#7b4173","#3182bd"];
 
-const VERSION = "v4 symboles emboîtés";
+const VERSION = "v7 noms uniques";
+// Ordre fixe des 15 circonscriptions : une couleur stable par code UAI
+const CIRCO_ORDER = ["0290133M","0290135P","0290136R","0290138T","0290139U","0290140V","0290141W",
+                     "0290142X","0290144Z","0290145A","0291705W","0291707Y","0292052Y","0292053Z","0292108J"];
+function colorFor(code, fallbackIndex) {
+  const i = CIRCO_ORDER.indexOf(code);
+  return COLORS[(i >= 0 ? i : (fallbackIndex || 0)) % COLORS.length];
+}
+
 const map = L.map("map", { preferCanvas: true }).setView([48.25, -4.1], 8);
 map.attributionControl.setPrefix(VERSION);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -59,11 +72,15 @@ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
 }).addTo(map);
 
 map.createPane("zones");   map.getPane("zones").style.zIndex = 350;
+map.createPane("communes"); map.getPane("communes").style.zIndex = 360;
+map.createPane("labels");   map.getPane("labels").style.zIndex = 440; map.getPane("labels").style.pointerEvents = "none";
 map.createPane("points");  map.getPane("points").style.zIndex = 450;
 
 const zonesLayer  = L.layerGroup().addTo(map);
+const communesLayer = L.layerGroup().addTo(map);
+const labelsLayer = L.layerGroup().addTo(map);
 const pointsLayer = L.layerGroup().addTo(map);
-L.control.layers(null, { "Circonscriptions": zonesLayer, "Établissements": pointsLayer },
+L.control.layers(null, { "Circonscriptions": zonesLayer, "Noms des circonscriptions": labelsLayer, "Communes": communesLayer, "Établissements": pointsLayer },
                  { collapsed: true }).addTo(map);
 
 const markers = new Map();   // rowId -> marker
@@ -115,14 +132,74 @@ function parseGeometry(value) {
   }
 }
 
+// ---------- Limites des communes (fichier statique à côté de index.html) ----------
+const COMMUNES_FILE = "communes-29.geojson";
+async function loadCommunes() {
+  try {
+    const res = await fetch(COMMUNES_FILE);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const geo = await res.json();
+    L.geoJSON(geo, {
+      pane: "communes", interactive: false,
+      style: f => ({ color: colorFor(f.properties.circo), weight: 1.3, opacity: 0.95,
+                     dashArray: "2 5", lineCap: "round", fill: false })
+    }).addTo(communesLayer);
+  } catch (e) {
+    console.warn("Limites communales non chargées", e);
+  }
+}
+loadCommunes();
+
+// ---------- Position des noms : point le plus "à l'intérieur" du plus grand polygone ----------
+function ringArea(r) { let a = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] * r[i][1] - r[i][0] * r[j][1]); return Math.abs(a / 2); }
+function inRing(x, y, r) {
+  let ins = false;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const xi = r[i][0], yi = r[i][1], xj = r[j][0], yj = r[j][1];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) ins = !ins;
+  }
+  return ins;
+}
+function distToRing(x, y, r, kx) {
+  let best = Infinity;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const ax = r[j][0] * kx, ay = r[j][1], bx = r[i][0] * kx, by = r[i][1], px = x * kx;
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    let t = l2 ? ((px - ax) * dx + (y - ay) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t));
+    best = Math.min(best, Math.hypot(px - (ax + t * dx), y - (ay + t * dy)));
+  }
+  return best;
+}
+function labelPoint(geom) {
+  const polys = geom.type === "Polygon" ? [geom.coordinates] : geom.type === "MultiPolygon" ? geom.coordinates : [];
+  if (!polys.length) return null;
+  const ring = polys.map(p => p[0]).sort((a, b) => ringArea(b) - ringArea(a))[0];
+  let minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+  ring.forEach(p => { minx = Math.min(minx, p[0]); maxx = Math.max(maxx, p[0]); miny = Math.min(miny, p[1]); maxy = Math.max(maxy, p[1]); });
+  const kx = Math.cos(((miny + maxy) / 2) * Math.PI / 180);
+  let best = null, bd = -1; const N = 40;
+  for (let i = 1; i < N; i++) for (let j = 1; j < N; j++) {
+    const x = minx + (maxx - minx) * i / N, y = miny + (maxy - miny) * j / N;
+    if (!inRing(x, y, ring)) continue;
+    const d = distToRing(x, y, ring, kx);
+    if (d > bd) { bd = d; best = [y, x]; }
+  }
+  return best;
+}
+
 // ---------- Zones (contours des circonscriptions) ----------
+let zonesPromise = null;                 // un seul chargement des zones, même si Grist appelle plusieurs fois
+function ensureZones() { if (!zonesPromise) zonesPromise = loadZones(); return zonesPromise; }
 async function loadZones() {
-  zonesLayer.clearLayers();
-  zonesBounds = null;
   try {
     const t = await grist.docApi.fetchTable(ZONES_TABLE);
+    zonesLayer.clearLayers();
+    labelsLayer.clearLayers();
+    zonesBounds = null;
+    const labelled = new Set();           // un seul nom par circonscription
     const names = t[ZONES_NAME_COL] || [];
     const geoms = t[ZONES_GEOM_COL] || [];
+    const codes = t[ZONES_CODE_COL] || [];
     if (!(ZONES_GEOM_COL in t)) {
       showMsg("Colonne « " + ZONES_GEOM_COL + " » introuvable dans la table « " + ZONES_TABLE + " ».");
       return;
@@ -131,7 +208,7 @@ async function loadZones() {
     geoms.forEach((raw, i) => {
       const geom = parseGeometry(raw);
       if (!geom) return;
-      const color = COLORS[i % COLORS.length];
+      const color = colorFor(codes[i], i);
       try {
         const layer = L.geoJSON({ type: "Feature", properties: {}, geometry: geom }, {
           pane: "zones",
@@ -139,6 +216,13 @@ async function loadZones() {
         });
         layer.bindTooltip(String(names[i] || ""), { sticky: true, className: "zone-label" });
         layer.addTo(zonesLayer);
+        const lp = labelPoint(geom);
+        const lkey = String(codes[i] || names[i] || "");
+        if (lp && names[i] && !labelled.has(lkey)) {
+          labelled.add(lkey);
+          L.marker(lp, { pane: "labels", interactive: false, keyboard: false, icon: L.divIcon({
+            className: "zname", iconSize: [0, 0], html: `<div>${String(names[i]).replace(/</g, "&lt;")}</div>` }) }).addTo(labelsLayer);
+        }
         const b = layer.getBounds();
         zonesBounds = zonesBounds ? zonesBounds.extend(b) : b;
         shown++;
@@ -362,7 +446,7 @@ grist.ready({
 grist.onRecords(async (records, mappings) => {
   const mapped = grist.mapColumnNames(records, mappings);
   if (!mapped) return;     // colonnes pas encore associées
-  if (zonesLayer.getLayers().length === 0 && firstFit) await loadZones();
+  await ensureZones();
   drawPoints(mapped, mappings);
 });
 
